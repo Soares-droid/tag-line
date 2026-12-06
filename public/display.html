@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Tag Line · Exibição</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      body { font-family: system-ui, sans-serif; color: #fff; cursor: none; }
+      body.show-cursor { cursor: default; }
+      .stage { position: fixed; inset: 0; display: grid; place-items: center; background: #000; overflow: hidden; }
+      .frame { position: relative; width: 100%; height: 100%; overflow: hidden; background: #000; }
+      .stage img {
+        position: absolute; inset: 0; width: 100%; height: 100%;
+        object-fit: cover; opacity: 0; transition: opacity 1s ease;
+        will-change: opacity;
+      }
+      .stage img.show { opacity: 1; }
+      @keyframes kb1 { from { transform: scale(1) translate(0, 0); } to { transform: scale(1.12) translate(-2%, -1.5%); } }
+      @keyframes kb2 { from { transform: scale(1.06) translate(1.5%, 2%); } to { transform: scale(1.16) translate(-2%, -1%); } }
+      @keyframes kb3 { from { transform: scale(1.12) translate(2%, 1%); } to { transform: scale(1) translate(-1%, -1%); } }
+      @keyframes kb4 { from { transform: scale(1) translate(-1.5%, 2%); } to { transform: scale(1.12) translate(2%, -2%); } }
+      body.portrait .stage img { object-fit: contain; }
+      .placeholder {
+        position: absolute; inset: 0; display: grid; place-content: center; text-align: center;
+        gap: 10px; color: #6b7280; font-size: 18px; padding: 24px;
+      }
+      .placeholder[hidden] { display: none; }
+      .placeholder .icon { font-size: 60px; }
+      .placeholder b { color: #cfd4e0; font-size: 22px; }
+      .backend { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+      .hud {
+        position: fixed; top: 16px; right: 16px; display: flex; gap: 10px; z-index: 10;
+        opacity: 0; transition: opacity .3s ease; pointer-events: none;
+      }
+      .hud.show { opacity: 1; pointer-events: auto; }
+      .hud button {
+        width: 46px; height: 46px; border-radius: 50%; border: 0; cursor: pointer;
+        background: rgba(0,0,0,.55); color: #fff; font-size: 18px; display: grid; place-items: center;
+        backdrop-filter: blur(6px);
+      }
+      .hud button:hover { background: rgba(108,140,255,.7); }
+      .paused-badge {
+        position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+        background: rgba(0,0,0,.6); padding: 8px 16px; border-radius: 20px; font-size: 14px;
+        opacity: 0; transition: opacity .3s; z-index: 10;
+      }
+      .paused-badge.show { opacity: 1; }
+    </style>
+  </head>
+  <body>
+    <div class="stage" id="stage">
+      <div class="frame" id="frame">
+        <img id="layerA" alt="" />
+        <img id="layerB" alt="" />
+        <div class="placeholder" id="placeholder">
+          <div class="icon">📺</div>
+          <b>Nenhuma foto ainda</b>
+          <div>Adicione fotos pelo celular para começar</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="hud" id="hud">
+      <button id="pauseBtn" title="Pausar/continuar (espaço)">⏸</button>
+      <button id="fsBtn" title="Tela cheia (F)">⛶</button>
+    </div>
+    <div class="paused-badge" id="pausedBadge">⏸ Pausado</div>
+
+    <script>
+      const stage = document.getElementById('stage');
+      const frame = document.getElementById('frame');
+      const layerA = document.getElementById('layerA');
+      const layerB = document.getElementById('layerB');
+      const placeholder = document.getElementById('placeholder');
+      const hud = document.getElementById('hud');
+      const pauseBtn = document.getElementById('pauseBtn');
+      const fsBtn = document.getElementById('fsBtn');
+      const pausedBadge = document.getElementById('pausedBadge');
+
+      let photos = [];
+      let interval = 5000;
+      let kenburns = true;
+      let keepAwake = true;
+      let portrait = false;
+      let wakeLock = null;
+      let idx = 0;
+      let usingA = true;
+      let paused = false;
+      let timer = null;
+      let signature = '';
+      let started = false;
+      let aspect = 'auto';
+
+      const RATIOS = { '16:9': 16 / 9, '9:16': 9 / 16, '4:3': 4 / 3, '1:1': 1 };
+
+      function applyFrame() {
+        const ar = RATIOS[aspect];
+        if (!ar) {
+          frame.style.width = '100%';
+          frame.style.height = '100%';
+          return;
+        }
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        let w = vw;
+        let h = w / ar;
+        if (h > vh) {
+          h = vh;
+          w = h * ar;
+        }
+        frame.style.width = w + 'px';
+        frame.style.height = h + 'px';
+      }
+
+      window.addEventListener('resize', applyFrame);
+
+      function setPhotos(list) {
+        const sig = list.map((p) => p.name).join('|');
+        const changed = sig !== signature;
+        signature = sig;
+        photos = list;
+        placeholder.hidden = photos.length > 0;
+        if (photos.length === 0) {
+          clearTimeout(timer);
+          layerA.classList.remove('show');
+          layerB.classList.remove('show');
+          started = false;
+          idx = 0;
+        } else if (changed && started) {
+          if (idx >= photos.length) idx = 0;
+        }
+        if (photos.length > 0 && !started && !paused) {
+          started = true;
+          advance();
+        }
+      }
+
+      function advance() {
+        clearTimeout(timer);
+        if (paused || photos.length === 0) return;
+
+        const photo = photos[idx % photos.length];
+        const incoming = usingA ? layerB : layerA;
+        const outgoing = usingA ? layerA : layerB;
+
+        const pre = new Image();
+        pre.onload = () => {
+          incoming.src = photo.url;
+          incoming.classList.add('show');
+          outgoing.classList.remove('show');
+          applyKenBurns(incoming);
+          usingA = !usingA;
+          idx = (idx + 1) % photos.length;
+          timer = setTimeout(advance, interval);
+        };
+        pre.onerror = () => {
+          idx = (idx + 1) % photos.length;
+          timer = setTimeout(advance, interval);
+        };
+        pre.src = photo.url;
+      }
+
+      function applyKenBurns(img) {
+        img.style.animation = 'none';
+        if (!kenburns) return;
+        void img.offsetWidth;
+        const name = 'kb' + (1 + Math.floor(Math.random() * 4));
+        img.style.animation = name + ' ' + interval + 'ms ease-out forwards';
+      }
+
+      async function updateWakeLock() {
+        if (!('wakeLock' in navigator)) return;
+        try {
+          if (keepAwake && !wakeLock) {
+            wakeLock = await navigator.wakeLock.request('screen');
+            wakeLock.addEventListener('release', () => { wakeLock = null; });
+          } else if (!keepAwake && wakeLock) {
+            await wakeLock.release();
+            wakeLock = null;
+          }
+        } catch (e) {
+          wakeLock = null;
+        }
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') updateWakeLock();
+      });
+
+      async function refresh() {
+        try {
+          const r = await fetch('/api/photos', { cache: 'no-store' });
+          const data = await r.json();
+          const newInterval = data.interval || 5000;
+          const intervalChanged = newInterval !== interval;
+          interval = newInterval;
+          kenburns = data.kenburns !== false;
+          keepAwake = data.keepAwake !== false;
+          portrait = !!data.portrait;
+          document.body.classList.toggle('portrait', portrait);
+          const newAspect = data.aspect || 'auto';
+          if (newAspect !== aspect) {
+            aspect = newAspect;
+            applyFrame();
+          }
+          updateWakeLock();
+          setPhotos(data.photos || []);
+          if (intervalChanged && started && !paused) {
+            clearTimeout(timer);
+            timer = setTimeout(advance, interval);
+          }
+        } catch (e) {
+          /* servidor fora do ar: mantém o que está na tela */
+        }
+      }
+
+      function togglePause() {
+        paused = !paused;
+        pauseBtn.textContent = paused ? '▶' : '⏸';
+        pausedBadge.classList.toggle('show', paused);
+        if (paused) clearTimeout(timer);
+        else if (photos.length) {
+          if (!started) {
+            started = true;
+            advance();
+          } else {
+            timer = setTimeout(advance, interval);
+          }
+        }
+      }
+
+      function toggleFullscreen() {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+
+      pauseBtn.addEventListener('click', togglePause);
+      fsBtn.addEventListener('click', toggleFullscreen);
+      stage.addEventListener('click', toggleFullscreen);
+
+      document.addEventListener('keydown', (e) => {
+        if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+        else if (e.key === 'f' || e.key === 'F') toggleFullscreen();
+        else if (e.key === 'ArrowRight') { clearTimeout(timer); advance(); }
+      });
+
+      let cursorTimer;
+      document.addEventListener('mousemove', () => {
+        document.body.classList.add('show-cursor');
+        hud.classList.add('show');
+        clearTimeout(cursorTimer);
+        cursorTimer = setTimeout(() => {
+          document.body.classList.remove('show-cursor');
+          hud.classList.remove('show');
+        }, 3000);
+      });
+
+      refresh();
+      applyFrame();
+      setInterval(refresh, 8000);
+    </script>
+  </body>
+</html>

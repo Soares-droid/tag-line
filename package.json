@@ -1,0 +1,14 @@
+{
+  "name": "tag-line",
+  "version": "1.0.0",
+  "description": "App de fotos para exibir na TV (digital signage)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "multer": "^2.0.0"
+  }
+}
