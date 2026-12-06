@@ -262,20 +262,75 @@
         }
       }
 
+      function loadImageEl(url) {
+        return new Promise((res, rej) => {
+          const img = new Image();
+          img.onload = () => res(img);
+          img.onerror = rej;
+          img.src = url;
+        });
+      }
+
+      async function compressImage(file) {
+        if (file.type === 'image/gif') return file;
+        let source;
+        let w;
+        let h;
+        let objectUrl;
+        try {
+          if (window.createImageBitmap) {
+            source = await createImageBitmap(file, { imageOrientation: 'from-image' });
+            w = source.width;
+            h = source.height;
+          } else {
+            objectUrl = URL.createObjectURL(file);
+            source = await loadImageEl(objectUrl);
+            w = source.naturalWidth;
+            h = source.naturalHeight;
+          }
+          const maxDim = 2400;
+          const scale = Math.min(1, maxDim / Math.max(w, h));
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = cw;
+          canvas.height = ch;
+          canvas.getContext('2d').drawImage(source, 0, 0, cw, ch);
+          const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.85));
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          if (!blob) return file;
+          const out = new File([blob], (file.name || 'foto').replace(/\.[^.]+$/, '') + '.jpg', {
+            type: 'image/jpeg',
+          });
+          return out.size < file.size ? out : file;
+        } catch {
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          return file;
+        }
+      }
+
       async function uploadFiles(files) {
         const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
         if (!imgs.length) return toast('Escolha arquivos de imagem', 'err');
-        const fd = new FormData();
-        imgs.forEach((f) => fd.append('photos', f));
-        toast('Enviando ' + imgs.length + ' foto(s)...');
         pickBtn.disabled = true;
+        let sent = 0;
+        let lastPhotos = null;
         try {
-          const r = await fetch('/api/upload', { method: 'POST', body: fd });
-          const data = await r.json();
-          if (!r.ok) throw new Error(data.error || 'falha no envio');
-          render(data.photos);
-          toast('Enviado! Já aparece na TV 🎉', 'ok');
+          for (let i = 0; i < imgs.length; i++) {
+            toast('Enviando ' + (i + 1) + '/' + imgs.length + '...');
+            const out = await compressImage(imgs[i]);
+            const fd = new FormData();
+            fd.append('photos', out);
+            const r = await fetch('/api/upload', { method: 'POST', body: fd });
+            const data = await r.json();
+            if (!r.ok) throw new Error(data.error || 'falha no envio');
+            lastPhotos = data.photos;
+            sent++;
+          }
+          if (lastPhotos) render(lastPhotos);
+          toast(sent + ' foto(s) enviada(s)! Já aparece na TV 🎉', 'ok');
         } catch (e) {
+          if (lastPhotos) render(lastPhotos);
           toast(e.message || 'Erro ao enviar', 'err');
         } finally {
           pickBtn.disabled = false;
